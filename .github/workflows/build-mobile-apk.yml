@@ -1,0 +1,85 @@
+name: Build Android APK (arm64-v8a)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'tv/android/**'
+      - 'internal/**'
+      - 'cmd/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'mygo.json'
+      - '.github/workflows/build-mobile-apk.yml'
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: build-mobile-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: arm64-v8a debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Set up Android SDK and NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          fi
+          [[ -x "$SDKMANAGER" ]] || { echo "sdkmanager not found under $SDK_ROOT" >&2; exit 1; }
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          if [[ ! -d "$SDK_ROOT/platforms/android-37.2" || ! -d "$SDK_ROOT/build-tools/36.0.0" ]]; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.2" "build-tools;36.0.0"
+          fi
+          # The Go core cross-compile needs an NDK; install one when the runner lacks it.
+          if ! ls -d "$SDK_ROOT"/ndk/* >/dev/null 2>&1; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "ndk;26.3.11579264"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "Using NDK: $(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -1 || echo none)"
+
+      - name: Build Go core (arm64-v8a)
+        run: ./scripts/build-android-tv-core.sh --abi arm64-v8a
+
+      - name: Assemble debug APK
+        working-directory: tv/android
+        run: ./gradlew --console=plain --no-daemon assembleDebug
+
+      - name: Checksums
+        run: |
+          apk="tv/android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk"
+          ls -la "$apk"
+          sha256sum "$apk"
+
+      - name: Upload arm64-v8a APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mydouyin-android-arm64-v8a-debug
+          path: tv/android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+          if-no-files-found: error
