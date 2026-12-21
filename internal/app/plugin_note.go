@@ -28,15 +28,14 @@ var (
 	iconCommentLine = strokeIcon(`<path d="M12 3C6.5 3 2 6.8 2 11.5c0 2.6 1.4 4.9 3.6 6.5L5 21.5l4-2c.9.2 1.9.3 3 .3 5.5 0 10-3.8 10-8.5S17.5 3 12 3z"/>`)
 )
 
-// pluginNoteState is the viewer's own side of a note: what they liked,
-// collected and follow, kept as they press them.
 type pluginNoteState struct {
-	social plugin.NoteSocial
-	busy   map[string]bool
-	err    string
+	social       plugin.NoteSocial
+	busy         map[string]bool
+	touched      map[string]bool
+	detailMerged bool
+	err          string
 }
 
-// noteState is the state of the note workID, begun from its detail's social.
 func (p *pluginApp) noteState(workID string, social *plugin.NoteSocial) *pluginNoteState {
 	if p.wf.notes == nil {
 		p.wf.notes = map[string]*pluginNoteState{}
@@ -82,6 +81,10 @@ func (a *app) pluginInteract(p *pluginApp, st *pluginNoteState, workID, action s
 		}
 	}
 	flip()
+	if st.touched == nil {
+		st.touched = map[string]bool{}
+	}
+	st.touched[action] = true
 	st.busy[action] = true
 	st.err = ""
 	go func() {
@@ -239,7 +242,7 @@ func (a *app) pluginNoteStep(p *pluginApp, workID string, delta int) {
 // momentum steps no further.
 func (a *app) pluginNoteWheel(p *pluginApp, workID string) func(ui.InputEvent) bool {
 	return func(ev ui.InputEvent) bool {
-		if a.zoomWheel(ev) {
+		if a.windowWheel(ev) {
 			return true
 		}
 		if ev.Kind != ui.InputScroll || ev.DY == 0 {
@@ -260,6 +263,10 @@ func (a *app) pluginNoteWheel(p *pluginApp, workID string) func(ui.InputEvent) b
 }
 
 func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, detail *plugin.WorkDetail, cm *pluginComments, w float32) {
+	if isInsPlugin(p) {
+		a.pluginInsNotePanel(c, p, key, card, detail, cm, w)
+		return
+	}
 	var social *plugin.NoteSocial
 	if detail != nil {
 		social = detail.Social

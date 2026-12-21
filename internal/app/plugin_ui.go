@@ -290,7 +290,7 @@ func (a *app) pluginDock(c *ui.Context, p *pluginApp, winH float32) {
 			ui.Box(c.Key(prefix+"-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 			for _, ch := range chans {
 				on := len(p.stack) == 0 && ch.ID == cur.ID
-				icon := pluginWaterfallDockIcon(ch.ID)
+				icon := pluginWaterfallChannelIcon(p, ch.ID)
 				if pluginIsTimeline(p) {
 					icon = pluginTimelineDockIcon(ch.ID)
 				}
@@ -452,7 +452,7 @@ func (a *app) pluginTopRight(c *ui.Context, nameW float32) {
 		} else if p.webSession != nil {
 			ui.Text(c, tl(onOff(signedIn, "已登录", "扫码登录"))).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
 		} else if signedIn {
-			ui.Text(c, tl("已导入会话")).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
+			ui.Text(c, tl(onOff(pluginQRCapable(p) || pluginWebSignCapable(p) || pluginSupportsCookieWebLogin(p.manifest), "已登录", "已导入会话"))).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
 		} else {
 			// Quota is a session-bound plugin's (懂片帝), not a sign-in's.
 			ui.Text(c, tl(onOff(p.authInfo.QuotaMax > 0, "会话 / 额度", "登录"))).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
@@ -468,9 +468,11 @@ func (a *app) pluginTopRight(c *ui.Context, nameW float32) {
 			p.closeCookieWebLogin()
 			p.cookieWeb.relogin = false
 			p.cookieWeb.initialized = false
+			a.pluginStopQR(p)
+			a.pluginStopWebSign(p)
 			return
 		}
-		if pluginQRCapable(p) || pluginSupportsCookieWebLogin(p.manifest) {
+		if pluginQRCapable(p) || pluginWebSignCapable(p) || pluginSupportsCookieWebLogin(p.manifest) {
 			a.pluginOpenAuth(p)
 			return
 		}
@@ -496,11 +498,18 @@ func (a *app) pluginDialogs(c *ui.Context) {
 			p.cookieWeb.initialized = false
 		}
 	}
+	if p != nil && !p.authOpen && (p.webSign.cancel != nil || p.webSign.view != nil) {
+		a.pluginStopWebSign(p)
+	}
 	if p == nil || !p.authOpen {
 		return
 	}
 	if pluginQRCapable(p) {
 		a.pluginQRDialog(c, p)
+		return
+	}
+	if pluginWebSignCapable(p) {
+		a.pluginWebSignDialog(c, p)
 		return
 	}
 	if pluginSupportsCookieWebLogin(p.manifest) {
@@ -1367,12 +1376,17 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 					foundMsg = fmt.Sprintf("共找到 %d 个相关电台", len(l.items))
 				} else if p.hasCap(plugin.CapReader) {
 					foundMsg = fmt.Sprintf("共找到 %d 本相关书籍", len(l.items))
+				} else if isInsPlugin(p) {
+					foundMsg = fmt.Sprintf("共找到 %d 条相关帖子", len(l.items))
 				} else if pluginIsWaterfall(p) {
 					foundMsg = fmt.Sprintf("共找到 %d 篇相关笔记", len(l.items))
 				}
 				ui.Text(c, tl(foundMsg)).FontSize(12.5).TextColor(pal.muted)
 			}
 			ui.Box(c).Grow(1)
+			if isInsPlugin(p) {
+				a.pluginRefreshBtn(c, prefix+"-ins-search-refresh", l.loading, func() { a.pluginLoadSearchPage(p, pg, false) })
+			}
 			if hasAI {
 				aiBtn := ui.ButtonBase(c.Key(prefix+"-search-to-ai")).Height(30).PaddingX(12).Gap(5).Radius(8).
 					AlignItems(ui.Center).FocusRing(false).Label(tl("改用 AI 智能找片")).
@@ -1393,6 +1407,8 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 			searchLoad := onOff(isRadioPlugin(p), "正在搜索电台库…", "正在搜索片库…")
 			if p.hasCap(plugin.CapReader) {
 				searchLoad = "正在搜索书籍…"
+			} else if isInsPlugin(p) {
+				searchLoad = "正在搜索帖子…"
 			} else if pluginIsWaterfall(p) {
 				searchLoad = "正在搜索笔记…"
 			}
@@ -1405,6 +1421,8 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 				emptyMsg = "没有找到匹配的电台"
 			} else if p.hasCap(plugin.CapReader) {
 				emptyMsg = "没有找到相关书籍"
+			} else if isInsPlugin(p) {
+				emptyMsg = "没有找到相关帖子"
 			} else if pluginIsWaterfall(p) {
 				emptyMsg = "没有找到相关笔记"
 			}
@@ -1412,6 +1430,11 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 			return
 		}
 
+		if isInsPlugin(p) {
+			a.pluginInsMasonry(c, p, prefix+"-search-grid", l, l.items, cardW*float32(cols)+pluginPosterGap*float32(cols-1), false)
+			a.pluginWaterfallFoot(c, p, prefix+":search", l, func() { a.pluginLoadSearchPage(p, pg, true) })
+			return
+		}
 		if pluginIsWaterfall(p) {
 			a.pluginWaterfall(c, p, prefix+"-search-grid", l, cardW*float32(cols)+pluginPosterGap*float32(cols-1))
 			a.pluginWaterfallFoot(c, p, prefix+":search", l, func() { a.pluginLoadSearchPage(p, pg, true) })
