@@ -315,9 +315,10 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
                                     }
                                     .then(
                                         if (active) {
-                                            Modifier.onGloballyPositioned {
-                                                channelAnchorTopLeft.value = it.positionInWindow().round()
-                                                channelAnchorHeight.intValue = it.size.height
+                                            Modifier.onGloballyPositioned { coords ->
+                                                val p = coords.positionInWindow()
+                                                channelAnchorTopLeft.value = IntOffset(p.x.toInt(), p.y.toInt())
+                                                channelAnchorHeight.intValue = coords.size.height
                                             }
                                         } else Modifier,
                                     )
