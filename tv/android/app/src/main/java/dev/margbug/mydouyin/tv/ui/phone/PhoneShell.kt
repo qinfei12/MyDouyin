@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,13 +32,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,13 +58,23 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import dev.margbug.mydouyin.tv.core.ChannelTab
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
@@ -236,6 +250,13 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
     val channels = vm.channels.valueOrNull.orEmpty()
     val apiBaseUrl = vm.client?.endpoint?.apiBaseUrl
 
+    // Re-tapping the active channel title opens a dropdown listing every parallel tab, so a long
+    // row of channels no longer has to be swiped one by one to see what each page is.
+    var channelMenuOpen by remember { mutableStateOf(false) }
+    val channelAnchorTopLeft = remember { mutableStateOf(IntOffset.Zero) }
+    val channelAnchorHeight = remember { mutableIntStateOf(0) }
+    LaunchedEffect(vm.mode, vm.channelId) { channelMenuOpen = false }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -285,17 +306,43 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
                                     .semantics { selected = active }
-                                    .clickable(role = Role.Tab) { vm.selectChannel(tab) }
+                                    .clickable(role = Role.Tab) {
+                                        if (active) channelMenuOpen = !channelMenuOpen else {
+                                            channelMenuOpen = false
+                                            vm.selectChannel(tab)
+                                        }
+                                    }
+                                    .then(
+                                        if (active) {
+                                            Modifier.onGloballyPositioned {
+                                                channelAnchorTopLeft.value = it.positionInWindow().round()
+                                                channelAnchorHeight.intValue = it.size.height
+                                            }
+                                        } else Modifier,
+                                    )
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
                             ) {
-                                PhoneText(
-                                    text = tab.title,
-                                    style = PhoneTypography.label.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
-                                    color = if (active) tokens.textPrimary else tokens.textSecondary,
-                                    maxLines = 1,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    PhoneText(
+                                        text = tab.title,
+                                        style = PhoneTypography.label.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                                        color = if (active) tokens.textPrimary else tokens.textSecondary,
+                                        maxLines = 1,
+                                    )
+                                    if (active) {
+                                        PhoneIcon(
+                                            icon = PhoneIcons.ChevronDown,
+                                            contentDescription = "展开栏目列表",
+                                            modifier = Modifier.size(11.dp),
+                                            tint = if (channelMenuOpen) accent else tokens.textSecondary,
+                                        )
+                                    }
+                                }
                                 Spacer(Modifier.height(3.dp))
                                 Box(
                                     modifier = Modifier
@@ -362,6 +409,92 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
                 .height(1.dp)
                 .background(tokens.hairline),
         )
+    }
+    if (channelMenuOpen && channels.size > 1) {
+        ChannelMenu(
+            channels = channels,
+            activeId = vm.channelId,
+            anchorTopLeft = channelAnchorTopLeft.value,
+            anchorHeight = channelAnchorHeight.intValue,
+            onPick = { tab ->
+                channelMenuOpen = false
+                vm.selectChannel(tab)
+            },
+            onDismiss = { channelMenuOpen = false },
+        )
+    }
+}
+
+/** The drop-down under the active channel title listing every parallel tab, so they can be seen at a glance. */
+@Composable
+private fun ChannelMenu(
+    channels: List<ChannelTab>,
+    activeId: String?,
+    anchorTopLeft: IntOffset,
+    anchorHeight: Int,
+    onPick: (ChannelTab) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = MyDouyinColors.current
+    val accent = LocalAccent.current
+    val density = LocalDensity.current
+    val shape = RoundedCornerShape(14.dp)
+    val gapPx = with(density) { 6.dp.roundToPx() }
+    val positionProvider = remember(anchorTopLeft, anchorHeight, gapPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val x = anchorTopLeft.x
+                val y = anchorTopLeft.y + anchorHeight + gapPx
+                val maxX = (windowSize.width - popupContentSize.width).coerceAtLeast(0)
+                val maxY = (windowSize.height - popupContentSize.height).coerceAtLeast(0)
+                return IntOffset(x.coerceIn(0, maxX), y.coerceIn(0, maxY))
+            }
+        }
+    }
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 128.dp, max = 280.dp)
+                .shadow(16.dp, shape, ambientColor = tokens.cardShadow, spotColor = tokens.cardShadow)
+                .background(tokens.surfaceElevated, shape)
+                .border(1.dp, tokens.hairlineStrong, shape)
+                .heightIn(max = 360.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 6.dp),
+        ) {
+            channels.forEach { tab ->
+                val active = tab.id == activeId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { selected = active }
+                        .clickable(role = Role.Button) { onPick(tab) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PhoneText(
+                        text = tab.title,
+                        modifier = Modifier.weight(1f),
+                        style = PhoneTypography.label.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                        color = if (active) accent else tokens.textPrimary,
+                        maxLines = 1,
+                    )
+                    if (active) {
+                        PhoneIcon(PhoneIcons.Check, null, Modifier.size(16.dp), tint = accent)
+                    }
+                }
+            }
+        }
     }
 }
 
