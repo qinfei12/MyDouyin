@@ -1,0 +1,129 @@
+name: Build Android APK (arm64-v8a)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'tv/android/**'
+      - 'internal/**'
+      - 'cmd/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'mygo.json'
+      - 'patches/**'
+      - '.github/workflows/build-mobile-apk.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: build-mobile-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: arm64-v8a trial release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply phone channel dropdown patch
+        run: |
+          git apply --check patches/phone-channel-dropdown.patch
+          git apply patches/phone-channel-dropdown.patch
+          grep -q 'private fun ChannelMenu' tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/phone/PhoneShell.kt
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Set up Android SDK and NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          fi
+          [[ -x "$SDKMANAGER" ]] || { echo "sdkmanager not found under $SDK_ROOT" >&2; exit 1; }
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          if [[ ! -d "$SDK_ROOT/platforms/android-37.2" || ! -d "$SDK_ROOT/build-tools/36.0.0" ]]; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.2" "build-tools;36.0.0"
+          fi
+          # The Go core cross-compile needs an NDK; install one when the runner lacks it.
+          if ! ls -d "$SDK_ROOT"/ndk/* >/dev/null 2>&1; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "ndk;26.3.11579264"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "Using NDK: $(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -1 || echo none)"
+
+      - name: Build Go core (arm64-v8a)
+        run: ./scripts/build-android-tv-core.sh --abi arm64-v8a
+
+      - name: Assemble minified release APK
+        working-directory: tv/android
+        run: ./gradlew --console=plain --no-daemon assembleRelease
+
+      - name: Sign the release APK (trial keystore)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BT="$SDK_ROOT/build-tools/36.0.0"
+          UNSIGNED="tv/android/app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk"
+          SIGNED="tv/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+          # A throwaway keystore so the APK installs rather than staying "unsigned".
+          keytool -genkeypair -v -keystore ci-trial.jks -alias trial -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass trialpass -keypass trialpass -dname "CN=MyDouyin Trial, OU=trial, O=MyDouyin, C=CN" >/dev/null
+          "$BT/apksigner" sign --ks ci-trial.jks --ks-key-alias trial \
+            --ks-pass pass:trialpass --key-pass pass:trialpass \
+            --out "$SIGNED" "$UNSIGNED"
+          "$BT/apksigner" verify "$SIGNED"
+          echo "SIGNED_APK=$SIGNED" >> "$GITHUB_ENV"
+          ls -la "$SIGNED"
+          sha256sum "$SIGNED"
+
+      - name: Publish trial release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk="${SIGNED_APK:-tv/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk}"
+          tag="ci-arm64-v8a"
+          version="$(tr -d '[:space:]' < mobile-version.txt)"
+          sha="$(sha256sum "$apk" | cut -d' ' -f1)"
+          title="试发行 arm64-v8a（版本 ${version}）"
+          cat > /tmp/release-notes.md <<EOF
+          MyDouyin 试发行 · arm64-v8a（版本 ${version}）
+
+          - 已启用 R8 压缩与资源收缩（较小的 mini 包）
+          - 提交：${GITHUB_SHA:0:7}
+          - SHA256：\`${sha}\`
+
+          由 GitHub Actions 自动构建，非官方正式发布，仅供测试。
+          EOF
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" --clobber
+            gh release edit "$tag" --title "$title" --notes-file /tmp/release-notes.md --prerelease --latest=false
+          else
+            gh release create "$tag" "$apk" --title "$title" --notes-file /tmp/release-notes.md --prerelease --latest=false
+          fi
+          echo "Download: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"
+
+      - name: Upload artifact (fallback)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mydouyin-android-arm64-v8a-release
+          path: tv/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk
+          if-no-files-found: error

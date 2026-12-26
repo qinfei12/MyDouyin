@@ -1,0 +1,197 @@
+diff --git a/tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/phone/PhoneShell.kt b/tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/phone/PhoneShell.kt
+index a1739f4..0cfd1a5 100644
+--- a/tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/phone/PhoneShell.kt
++++ b/tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/phone/PhoneShell.kt
+@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.BoxScope
+ import androidx.compose.foundation.layout.BoxWithConstraints
+ import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.FlowRow
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.RowScope
+ import androidx.compose.foundation.layout.Spacer
+@@ -47,6 +48,7 @@ import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableFloatStateOf
++import androidx.compose.runtime.mutableIntStateOf
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.setValue
+@@ -65,6 +67,9 @@ import androidx.compose.ui.graphics.graphicsLayer
+ import androidx.compose.ui.graphics.vector.ImageVector
+ import androidx.compose.ui.input.pointer.pointerInput
+ import androidx.compose.ui.layout.layout
++import androidx.compose.ui.layout.onGloballyPositioned
++import androidx.compose.ui.layout.positionInWindow
++import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.platform.testTag
+ import androidx.compose.ui.semantics.Role
+ import androidx.compose.ui.semantics.contentDescription
+@@ -73,8 +78,16 @@ import androidx.compose.ui.semantics.semantics
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.unit.Constraints
+ import androidx.compose.ui.unit.Dp
++import androidx.compose.ui.unit.IntOffset
++import androidx.compose.ui.unit.IntRect
++import androidx.compose.ui.unit.IntSize
++import androidx.compose.ui.unit.LayoutDirection
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
++import androidx.compose.ui.window.Popup
++import androidx.compose.ui.window.PopupPositionProvider
++import androidx.compose.ui.window.PopupProperties
++import dev.margbug.mydouyin.tv.core.ChannelTab
+ import dev.margbug.mydouyin.tv.core.MediaCard
+ import dev.margbug.mydouyin.tv.core.Mode
+ import dev.margbug.mydouyin.tv.core.ModeInfo
+@@ -93,6 +106,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.MediaArtworkView
+ import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
+ import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
+ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
++import dev.margbug.mydouyin.tv.ui.designsystem.PhoneChip
+ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
+ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIconButton
+ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
+@@ -262,6 +276,13 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
+     val channels = vm.channels.valueOrNull.orEmpty()
+     val apiBaseUrl = vm.client?.endpoint?.apiBaseUrl
+ 
++    // Re-tapping the active channel title opens a dropdown listing every parallel tab, so a long
++    // row of channels no longer has to be swiped one by one to see what each page is.
++    var channelMenuOpen by remember { mutableStateOf(false) }
++    val channelAnchorTopLeft = remember { mutableStateOf(IntOffset.Zero) }
++    val channelAnchorHeight = remember { mutableIntStateOf(0) }
++    LaunchedEffect(vm.mode, vm.channelId) { channelMenuOpen = false }
++
+     Column(
+         modifier = modifier
+             .fillMaxWidth()
+@@ -311,17 +332,44 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
+                                 modifier = Modifier
+                                     .clip(RoundedCornerShape(10.dp))
+                                     .semantics { selected = active }
+-                                    .clickable(role = Role.Tab) { vm.selectChannel(tab) }
++                                    .clickable(role = Role.Tab) {
++                                        if (active) channelMenuOpen = !channelMenuOpen else {
++                                            channelMenuOpen = false
++                                            vm.selectChannel(tab)
++                                        }
++                                    }
++                                    .then(
++                                        if (active) {
++                                            Modifier.onGloballyPositioned { coords ->
++                                                val p = coords.positionInWindow()
++                                                channelAnchorTopLeft.value = IntOffset(p.x.toInt(), p.y.toInt())
++                                                channelAnchorHeight.intValue = coords.size.height
++                                            }
++                                        } else Modifier,
++                                    )
+                                     .padding(horizontal = 8.dp, vertical = 6.dp),
+                                 horizontalAlignment = Alignment.CenterHorizontally,
+                                 verticalArrangement = Arrangement.Center,
+                             ) {
+-                                PhoneText(
+-                                    text = tab.title,
+-                                    style = PhoneTypography.label.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+-                                    color = if (active) tokens.textPrimary else tokens.textSecondary,
+-                                    maxLines = 1,
+-                                )
++                                Row(
++                                    verticalAlignment = Alignment.CenterVertically,
++                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
++                                ) {
++                                    PhoneText(
++                                        text = tab.title,
++                                        style = PhoneTypography.label.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
++                                        color = if (active) tokens.textPrimary else tokens.textSecondary,
++                                        maxLines = 1,
++                                    )
++                                    if (active) {
++                                        PhoneIcon(
++                                            icon = PhoneIcons.ChevronDown,
++                                            contentDescription = "展开栏目列表",
++                                            modifier = Modifier.size(11.dp),
++                                            tint = if (channelMenuOpen) accent else tokens.textSecondary,
++                                        )
++                                    }
++                                }
+                                 Spacer(Modifier.height(3.dp))
+                                 Box(
+                                     modifier = Modifier
+@@ -435,6 +483,75 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
+                 .background(tokens.hairline),
+         )
+     }
++    if (channelMenuOpen && channels.size > 1) {
++        ChannelMenu(
++            channels = channels,
++            activeId = vm.channelId,
++            anchorTopLeft = channelAnchorTopLeft.value,
++            anchorHeight = channelAnchorHeight.intValue,
++            onPick = { tab ->
++                channelMenuOpen = false
++                vm.selectChannel(tab)
++            },
++            onDismiss = { channelMenuOpen = false },
++        )
++    }
++}
++
++/** The drop-down under the active channel title listing every parallel tab, so they can be seen at a glance. */
++@Composable
++private fun ChannelMenu(
++    channels: List<ChannelTab>,
++    activeId: String?,
++    anchorTopLeft: IntOffset,
++    anchorHeight: Int,
++    onPick: (ChannelTab) -> Unit,
++    onDismiss: () -> Unit,
++) {
++    val tokens = MyDouyinColors.current
++    val density = LocalDensity.current
++    val shape = RoundedCornerShape(14.dp)
++    val gapPx = with(density) { 6.dp.roundToPx() }
++    val positionProvider = remember(anchorTopLeft, anchorHeight, gapPx) {
++        object : PopupPositionProvider {
++            override fun calculatePosition(
++                anchorBounds: IntRect,
++                windowSize: IntSize,
++                layoutDirection: LayoutDirection,
++                popupContentSize: IntSize,
++            ): IntOffset {
++                // The panel is near full width, so center it under the header instead of the tab.
++                val x = (windowSize.width - popupContentSize.width) / 2
++                val y = anchorTopLeft.y + anchorHeight + gapPx
++                val maxX = (windowSize.width - popupContentSize.width).coerceAtLeast(0)
++                val maxY = (windowSize.height - popupContentSize.height).coerceAtLeast(0)
++                return IntOffset(x.coerceIn(0, maxX), y.coerceIn(0, maxY))
++            }
++        }
++    }
++    Popup(
++        popupPositionProvider = positionProvider,
++        onDismissRequest = onDismiss,
++        properties = PopupProperties(focusable = true),
++    ) {
++        Column(
++            modifier = Modifier
++                .fillMaxWidth(0.94f)
++                .shadow(16.dp, shape, ambientColor = tokens.cardShadow, spotColor = tokens.cardShadow)
++                .background(tokens.surfaceElevated, shape)
++                .border(1.dp, tokens.hairlineStrong, shape)
++                .padding(12.dp),
++        ) {
++            FlowRow(
++                horizontalArrangement = Arrangement.spacedBy(8.dp),
++                verticalArrangement = Arrangement.spacedBy(8.dp),
++            ) {
++                channels.forEach { tab ->
++                    PhoneChip(label = tab.title, selected = tab.id == activeId, onClick = { onPick(tab) })
++                }
++            }
++        }
++    }
+ }
+ 
+ @Composable
